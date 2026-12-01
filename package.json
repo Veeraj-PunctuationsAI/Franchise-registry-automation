@@ -1,0 +1,46 @@
+{
+  "name": "franchise-registry-automation",
+  "version": "1.0.0",
+  "description": "End-to-end test automation framework for the Franchise Registry using Playwright and JavaScript",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test",
+    "test:users": "node scripts/run-tests.mjs",
+    "test:headed": "playwright test --headed",
+    "test:ui": "playwright test --ui",
+    "test:debug": "playwright test --debug",
+    "test:smoke": "playwright test --grep @smoke",
+    "report": "playwright show-report",
+    "report:pdf": "node scripts/generate-pdf-report.mjs",
+    "codegen": "playwright codegen",
+    "perf:load": "k6 run perf/load/whole-app.js",
+    "perf:soak": "k6 run -e PROFILE=soak perf/load/whole-app.js",
+    "perf:stress": "k6 run -e PROFILE=stress perf/load/whole-app.js",
+    "perf:spike": "k6 run -e PROFILE=spike perf/load/whole-app.js",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "keywords": [
+    "playwright",
+    "automation",
+    "e2e",
+    "testing",
+    "javascript"
+  ],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.62.1",
+    "dotenv": "^17.4.2",
+    "eslint": "^10.9.1",
+    "eslint-plugin-playwright": "^2.11.0",
+    "globals": "^17.11.0",
+    "prettier": "^3.9.6"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

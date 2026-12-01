@@ -1,0 +1,54 @@
+import { expect } from '@playwright/test';
+
+/**
+ * Click every anchor inside the <nav> EXCEPT the last one, taking a full-page
+ * screenshot after landing on each page. Does NOT navigate back to the portal
+ * between clicks — the sidebar nav persists on every page, so the next link is
+ * clicked from the current page.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {{key: string, landingPath: string}} currentUser
+ */
+export async function clickAllNavLinksExceptLast(page, currentUser) {
+  // Collect the internal nav destinations ONCE from the landing page. We walk by
+  // href (not by index) because some portals render duplicate nav entries and the
+  // nav link count differs across pages, which makes index-based walking flaky.
+  const rawHrefs = await page
+    .locator('nav a')
+    .evaluateAll((els) => els.map((e) => e.getAttribute('href')));
+
+  const hrefs = [...new Set(rawHrefs.filter((h) => h && h !== '#' && h.startsWith('/')))];
+
+  // Honor "all anchors except the last one".
+  const toVisit = hrefs.slice(0, -1);
+
+  let i = 0;
+  for (const href of toVisit) {
+    i += 1;
+    // The sidebar nav persists on every page, so the next link is clickable from
+    // the current page without navigating back.
+    const link = page.locator(`nav a[href="${href}"]`).first();
+    await link.click();
+
+    // Verify the click navigated to the link's destination (auto-waits).
+    await expect(page, `Expected to navigate to ${href}`).toHaveURL(
+      new RegExp(escapeRegExp(href) + '(\\?.*)?$')
+    );
+
+    // Screenshot after landing on the page.
+    const safeLabel = href
+      .replace(/[^a-z0-9]+/gi, '-')
+      .replace(/^-+|-+$/g, '')
+      .toLowerCase()
+      .slice(0, 40);
+    await page.screenshot({
+      path: `screenshots/${currentUser.key}-${String(i).padStart(2, '0')}-${safeLabel}.png`,
+      fullPage: true,
+    });
+  }
+}
+
+/** @param {string} value */
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}

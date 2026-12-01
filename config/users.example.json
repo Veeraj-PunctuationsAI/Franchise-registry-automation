@@ -1,0 +1,8 @@
+{
+  "users": [
+    { "key": "lenderAdmin", "label": "Lender-Admin",     "username": "REPLACE_ME", "password": "REPLACE_ME", "landingPath": "/lender-admin",         "portalHeading": "Lender Admin Portal" },
+    { "key": "lender",      "label": "Lender",           "username": "REPLACE_ME", "password": "REPLACE_ME", "landingPath": "/lender-dashboard",     "portalHeading": "Lender Portal" },
+    { "key": "admin",       "label": "Admin (FRANdata)", "username": "REPLACE_ME", "password": "REPLACE_ME", "landingPath": "/admin-dashboard",      "portalHeading": "Registry Overview" },
+    { "key": "franchisor",  "label": "Franchisor",       "username": "REPLACE_ME", "password": "REPLACE_ME", "landingPath": "/franchisor-dashboard", "portalHeading": "Franchisor Portal" }
+  ]
+}

@@ -1,0 +1,26 @@
+node_modules/
+test-results/
+playwright-report/
+playwright/.cache/
+blob-report/
+screenshots/
+report-data/
+report-data-api/
+report/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Auth state
+storage-state/
+.auth/
+
+# Real QA credentials (keep the .example committed)
+config/users.json
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.log
