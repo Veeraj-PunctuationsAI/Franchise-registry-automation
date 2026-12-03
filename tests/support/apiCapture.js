@@ -62,11 +62,28 @@ export function startApiCapture(page, browserName) {
   return calls;
 }
 
-/** Persist the captured API calls for this user so the PDF generator can list them. */
-export function saveApiManifest(currentUser, calls) {
+/** Persist the captured API calls for this user and browser so the PDF can list them. */
+export function saveApiManifest(currentUser, calls, projectName = currentUser.key) {
   mkdirSync(API_DIR, { recursive: true });
+  const suffix = projectName.slice(projectName.lastIndexOf('-') + 1);
+  const targets = {
+    firefox: 'Desktop Firefox',
+    webkit: 'Desktop Safari',
+    edge: 'Desktop Edge',
+    iphone: 'iPhone 14',
+    pixel: 'Pixel 7',
+  };
   writeFileSync(
-    `${API_DIR}/${currentUser.key}.json`,
-    JSON.stringify({ project: currentUser.key, label: currentUser.label, calls }, null, 2)
+    `${API_DIR}/${projectName}.json`,
+    JSON.stringify(
+      {
+        project: projectName,
+        label: currentUser.label,
+        target: targets[suffix] || 'Desktop Chrome',
+        calls,
+      },
+      null,
+      2
+    )
   );
 }

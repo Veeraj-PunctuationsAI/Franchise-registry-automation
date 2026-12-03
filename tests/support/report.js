@@ -4,6 +4,27 @@ import { writeFileSync, mkdirSync } from 'node:fs';
 const REPORT_DIR = 'report-data';
 const counters = {};
 
+const TARGET_LABELS = {
+  chrome: 'Desktop Chrome',
+  firefox: 'Desktop Firefox',
+  webkit: 'Desktop Safari',
+  edge: 'Desktop Edge',
+  iphone: 'iPhone 14',
+  pixel: 'Pixel 7',
+};
+
+/** Desktop Chrome projects are named after the user. Every other target has a suffix. */
+function targetId(projectName) {
+  const known = Object.keys(TARGET_LABELS);
+  const suffix = projectName.slice(projectName.lastIndexOf('-') + 1);
+  return known.includes(suffix) ? suffix : 'chrome';
+}
+
+/** Client-facing device name for the active project, e.g. "iPhone 14". */
+function targetLabel(projectName) {
+  return TARGET_LABELS[targetId(projectName)] || 'Desktop Chrome';
+}
+
 /**
  * Read the current browser as a client-friendly string, e.g. "Chromium 151.0.7922.34".
  */
@@ -58,15 +79,18 @@ export async function check(page, currentUser, meta, fn) {
   // The ACTUAL RESULT column: the written outcome on success, the error on failure.
   const actual = status === 'passed' ? meta.actual : error || 'The verification step failed.';
   const browser = browserLabel(page);
+  const projectName = testInfo.project.name;
+  const target = targetLabel(projectName);
 
-  // Ordered, unique screenshot name per user.
-  const n = (counters[currentUser.key] = (counters[currentUser.key] || 0) + 1);
+  // Ordered, unique screenshot name per user and browser/device.
+  // Each browser runs in its own worker, so the counter is keyed by project name.
+  const n = (counters[projectName] = (counters[projectName] || 0) + 1);
   const safe = meta.name
     .replace(/[^a-z0-9]+/gi, '-')
     .replace(/^-+|-+$/g, '')
     .toLowerCase()
     .slice(0, 40);
-  const shot = `screenshots/${currentUser.key}-${String(n).padStart(2, '0')}-${safe}.png`;
+  const shot = `screenshots/${projectName}-${String(n).padStart(2, '0')}-${safe}.png`;
 
   try {
     if (!page.isClosed()) {
@@ -85,11 +109,12 @@ export async function check(page, currentUser, meta, fn) {
   // Persist a manifest entry for the PDF generator.
   mkdirSync(REPORT_DIR, { recursive: true });
   writeFileSync(
-    `${REPORT_DIR}/${currentUser.key}-${String(n).padStart(2, '0')}.json`,
+    `${REPORT_DIR}/${projectName}-${String(n).padStart(2, '0')}.json`,
     JSON.stringify(
       {
-        project: currentUser.key,
+        project: projectName,
         label: currentUser.label,
+        target,
         order: n,
         title: meta.title,
         expected: meta.expected,

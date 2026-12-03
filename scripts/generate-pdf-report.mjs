@@ -69,12 +69,18 @@ function statusMeaning(status) {
 function buildCasesSection(caseEntries) {
   if (caseEntries.length === 0) return '';
 
-  caseEntries.sort((a, b) => a.label.localeCompare(b.label) || a.order - b.order);
+  caseEntries.sort(
+    (a, b) =>
+      a.label.localeCompare(b.label) ||
+      (a.target || '').localeCompare(b.target || '') ||
+      a.order - b.order
+  );
 
   const groups = {};
   for (const e of caseEntries) {
-    if (!groups[e.label]) groups[e.label] = [];
-    groups[e.label].push(e);
+    const key = e.target ? `${e.label} · ${e.target}` : e.label;
+    if (!groups[key]) groups[key] = [];
+    groups[key].push(e);
   }
 
   const total = caseEntries.length;
@@ -150,7 +156,8 @@ function buildApiSection(apiEntries) {
 
   for (const entry of apiEntries) {
     const calls = entry.calls || [];
-    html += `<h3 class="group">${escapeHtml(entry.label)} <span class="count">(${calls.length} calls)</span></h3>`;
+    const group = entry.target ? `${entry.label} · ${entry.target}` : entry.label;
+    html += `<h3 class="group">${escapeHtml(group)} <span class="count">(${calls.length} calls)</span></h3>`;
     if (calls.length === 0) {
       html += `<p class="section-desc">No API calls captured.</p>`;
       continue;

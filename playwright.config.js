@@ -8,20 +8,31 @@ dotenv.config();
 const BASE_URL = process.env.BASE_URL || 'https://playwright.dev';
 
 /**
- * Build two projects per user:
- *  - `setup-<key>`: logs the user in and saves a session (runs first, as a dependency)
- *  - `<key>`      : runs the app tests authenticated as that user, reusing the session
+ * One project per user per browser or device.
+ * The unsuffixed name (`lender`) stays Desktop Chrome so existing commands keep working.
+ * The others are `lender-firefox`, `lender-webkit`, `lender-edge`, `lender-iphone`, `lender-pixel`.
  *
- * The interactive runner (`npm run test:users`) selects which user projects to run
- * via `--project <key>`; Playwright automatically runs each one's setup dependency.
+ * iPhone and Pixel are emulated viewports (screen size and user agent), not physical phones.
+ * Edge uses the Microsoft Edge installed on this machine.
  */
-const userProjects = users.map((u) => ({
-  name: u.key,
-  use: {
-    ...devices['Desktop Chrome'],
-    userKey: u.key,
-  },
-}));
+export const browserTargets = [
+  { id: 'chrome', device: devices['Desktop Chrome'] },
+  { id: 'firefox', device: devices['Desktop Firefox'] },
+  { id: 'webkit', device: devices['Desktop Safari'] },
+  { id: 'edge', device: { ...devices['Desktop Edge'], channel: 'msedge' } },
+  { id: 'iphone', device: devices['iPhone 14'] },
+  { id: 'pixel', device: devices['Pixel 7'] },
+];
+
+const userProjects = users.flatMap((u) =>
+  browserTargets.map((target) => ({
+    name: target.id === 'chrome' ? u.key : `${u.key}-${target.id}`,
+    use: {
+      ...target.device,
+      userKey: u.key,
+    },
+  }))
+);
 
 /**
  * Central Playwright configuration.

@@ -14,6 +14,7 @@
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { users } from '../config/users.js';
+import { browserTargets } from '../playwright.config.js';
 
 /**
  * @param {string} question
@@ -85,7 +86,12 @@ async function main() {
     process.exit(1);
   }
 
-  const projectArgs = selected.flatMap((u) => ['--project', u.key]);
+  const projectArgs = selected.flatMap((u) =>
+    browserTargets.flatMap((target) => [
+      '--project',
+      target.id === 'chrome' ? u.key : `${u.key}-${target.id}`,
+    ])
+  );
   const passThrough = process.argv.slice(2); // forward extra flags to Playwright
 
   console.log(`\nRunning tests as: ${selected.map((u) => `${u.label} (${u.key})`).join(', ')}\n`);

@@ -7,11 +7,71 @@ function uniqueListName(label) {
   return `QA Auto ${label} ${Date.now()}`;
 }
 
+/** Close the New list dialog when a create was rejected and the dialog is still open. */
+async function dismissNewListDialog(page) {
+  const dialog = page.getByRole('heading', { name: 'New list', exact: true });
+  if (!(await dialog.isVisible())) return;
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+}
+
+/**
+ * Delete one list this suite created earlier. Never touches My Portfolio, Test 1,
+ * or Test 2. Returns false when none are left.
+ */
+async function deleteOneLeftoverQaList(page, keepName) {
+  const leftovers = page.getByRole('button', { name: /^QA Auto\b/ });
+  const count = await leftovers.count();
+  for (let i = 0; i < count; i += 1) {
+    const button = leftovers.nth(i);
+    const label = (await button.innerText()).split('\n')[0].trim();
+    if (keepName && label.startsWith(keepName)) continue;
+
+    const listButton = page.getByRole('button', { name: new RegExp(`^${escapeRegExp(label)}\\b`) });
+    await listButton.click();
+    await page.getByRole('button', { name: 'List settings' }).click();
+    await page.getByRole('button', { name: 'Delete list' }).click();
+    await page.getByRole('button', { name: 'Delete list' }).last().click();
+    await expect(listButton).toHaveCount(0);
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Create a uniquely named list. When the account is at the 25-list cap, delete
+ * one leftover QA Auto list and try again so a previous run cannot block this one.
+ */
+async function createQaList(page, name) {
+  await page.goto('/lender/portfolio');
+  const heading = page.getByRole('heading', { name, exact: true });
+  const blocked = page.getByText(/list wasn.t created/i);
+
+  for (let attempt = 0; attempt < 26; attempt += 1) {
+    await dismissNewListDialog(page);
+    await page.getByRole('button', { name: 'New list' }).click();
+    await page.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
+    await page.getByRole('button', { name: 'Create list' }).click();
+    await expect(heading.or(blocked)).toBeVisible();
+    if (await heading.isVisible()) return;
+
+    await dismissNewListDialog(page);
+    const removed = await deleteOneLeftoverQaList(page, name);
+    if (!removed) {
+      throw new Error(
+        'The account is at the 25-list limit and no leftover QA Auto list could be removed.'
+      );
+    }
+  }
+  throw new Error(`Could not create the list "${name}" after removing leftover QA Auto lists.`);
+}
+
 /**
  * Delete a list created by this run. No-op when the list was never created.
  * Confirms the delete dialog so the shared account does not keep the list.
  */
 async function deleteListIfPresent(page, name) {
+  await dismissNewListDialog(page);
   const listButton = page.getByRole('button', { name: new RegExp(`^${escapeRegExp(name)}\\b`) });
   if ((await listButton.count()) === 0) return;
 
@@ -48,7 +108,9 @@ function escapeRegExp(value) {
  * End-to-end automation for the Lender user (portal: /lender).
  *
  * Most cases only read the page. The portfolio write cases create a uniquely
- * named list and delete it before the case ends. The document-request case
+ * named list and delete it before the case ends. If the account is already at
+ * the 25-list cap, those cases first delete leftover QA Auto lists from earlier
+ * runs. The document-request case
  * (request a FUND report, check the inbox, then withdraw it) is commented
  * out for now. These cases do not change My Portfolio, Test 1, or Test 2,
  * and they do not send support tickets.
@@ -423,12 +485,8 @@ export async function runLenderFlow(page, currentUser) {
       },
       async () => {
         const name = uniqueListName('List');
-        await page.goto('/lender/portfolio');
         try {
-          await page.getByRole('button', { name: 'New list' }).click();
-          await page.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
-          await page.getByRole('button', { name: 'Create list' }).click();
-          await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
+          await createQaList(page, name);
           await expect(page.getByRole('button', { name: new RegExp(`^${escapeRegExp(name)}\\b`) })).toBeVisible();
         } finally {
           await deleteListIfPresent(page, name);
@@ -450,12 +508,8 @@ export async function runLenderFlow(page, currentUser) {
       },
       async () => {
         const name = uniqueListName('Brand');
-        await page.goto('/lender/portfolio');
         try {
-          await page.getByRole('button', { name: 'New list' }).click();
-          await page.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
-          await page.getByRole('button', { name: 'Create list' }).click();
-          await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
+          await createQaList(page, name);
 
           await page.getByRole('button', { name: 'Add a brand' }).click();
           await page.getByRole('searchbox', { name: /Search for a brand to add/ }).fill('Smoothie King');

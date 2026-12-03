@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 
 /**
  * Click every anchor inside the <nav> EXCEPT the last one, taking a full-page
@@ -28,6 +28,7 @@ export async function clickAllNavLinksExceptLast(page, currentUser) {
     // The sidebar nav persists on every page, so the next link is clickable from
     // the current page without navigating back.
     const link = page.locator(`nav a[href="${href}"]`).first();
+    await revealNavLink(page, link);
     await link.click();
 
     // Verify the click navigated to the link's destination (auto-waits).
@@ -42,10 +43,20 @@ export async function clickAllNavLinksExceptLast(page, currentUser) {
       .toLowerCase()
       .slice(0, 40);
     await page.screenshot({
-      path: `screenshots/${currentUser.key}-${String(i).padStart(2, '0')}-${safeLabel}.png`,
+      path: `screenshots/${test.info().project.name}-${String(i).padStart(2, '0')}-${safeLabel}.png`,
       fullPage: true,
     });
   }
+}
+
+/** On a phone the sidebar is behind the menu button until that button is opened. */
+async function revealNavLink(page, link) {
+  if (await link.isVisible()) return;
+  const menu = page.getByRole('button', { name: 'Open navigation menu' });
+  if ((await menu.count()) > 0 && (await menu.isVisible())) {
+    await menu.click();
+  }
+  await expect(link).toBeVisible();
 }
 
 /** @param {string} value */

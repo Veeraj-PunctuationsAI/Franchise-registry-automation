@@ -14,12 +14,18 @@ test.describe('Portal login flow @smoke', () => {
     await page.waitForURL((url) => new URL(url).pathname !== '/', { timeout: 45_000 });
     await expect(page).toHaveURL(new RegExp(escapeRegExp(currentUser.landingPath)));
 
-    // Confirm the authenticated portal shell loaded (robust to per-portal
-    // heading/content changes): every portal renders the main navigation.
-    await expect(page.getByRole('navigation', { name: 'Main navigation' })).toBeVisible();
+    // Confirm the authenticated portal shell loaded. On a phone the nav is
+    // behind the menu button until that button is opened.
+    const nav = page.getByRole('navigation', { name: 'Main navigation' });
+    const menu = page.getByRole('button', { name: 'Open navigation menu' });
+    await expect(nav.or(menu)).toBeVisible();
+    if ((await menu.isVisible()) && !(await nav.isVisible())) {
+      await menu.click();
+    }
+    await expect(nav).toBeVisible();
 
     await page.screenshot({
-      path: `screenshots/${currentUser.key}-landing-page.png`,
+      path: `screenshots/${test.info().project.name}-landing-page.png`,
       fullPage: true,
     });
   });

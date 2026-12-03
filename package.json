@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "test": "playwright test",
+    "test:chrome": "playwright test --project=lenderAdmin --project=lender --project=admin --project=franchisor",
+    "test:cross": "playwright test",
     "test:users": "node scripts/run-tests.mjs",
     "test:headed": "playwright test --headed",
     "test:ui": "playwright test --ui",
