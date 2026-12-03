@@ -1,4 +1,6 @@
+import { rmSync } from 'node:fs';
 import { generatePdfReport } from '../scripts/generate-pdf-report.mjs';
+import { RUN_LOCK } from './globalSetup.js';
 
 /**
  * Runs ONCE after the whole test run finishes. Builds the single PDF report
@@ -6,5 +8,9 @@ import { generatePdfReport } from '../scripts/generate-pdf-report.mjs';
  * and pass/fail status.
  */
 export default async function globalTeardown() {
-  await generatePdfReport();
+  try {
+    await generatePdfReport();
+  } finally {
+    rmSync(RUN_LOCK, { force: true });
+  }
 }

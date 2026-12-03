@@ -20,9 +20,29 @@ function targetId(projectName) {
   return known.includes(suffix) ? suffix : 'chrome';
 }
 
-/** Client-facing device name for the active project, e.g. "iPhone 14". */
-function targetLabel(projectName) {
-  return TARGET_LABELS[targetId(projectName)] || 'Desktop Chrome';
+const ENV_HOSTS = {
+  'franchise-registry-frontend-stg.blackfield-dd5d0893.eastus.azurecontainerapps.io': 'Staging',
+  'franchiseregistry.com': 'Production',
+  'www.franchiseregistry.com': 'Production',
+};
+
+/** Environment from the project prefix, or from its base URL when run without TEST_ENV. */
+function envLabel(project) {
+  if (project.name.startsWith('staging-')) return 'Staging';
+  if (project.name.startsWith('production-')) return 'Production';
+  try {
+    const host = new URL(project.use?.baseURL || '').hostname;
+    return ENV_HOSTS[host] || host;
+  } catch {
+    return '';
+  }
+}
+
+/** Client-facing environment and device, e.g. "Staging · iPhone 14". */
+export function targetLabel(project) {
+  const device = TARGET_LABELS[targetId(project.name)] || 'Desktop Chrome';
+  const env = envLabel(project);
+  return env ? `${env} · ${device}` : device;
 }
 
 /**
@@ -80,7 +100,7 @@ export async function check(page, currentUser, meta, fn) {
   const actual = status === 'passed' ? meta.actual : error || 'The verification step failed.';
   const browser = browserLabel(page);
   const projectName = testInfo.project.name;
-  const target = targetLabel(projectName);
+  const target = targetLabel(testInfo.project);
 
   // Ordered, unique screenshot name per user and browser/device.
   // Each browser runs in its own worker, so the counter is keyed by project name.

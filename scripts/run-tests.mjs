@@ -2,19 +2,19 @@
 /**
  * Interactive test runner.
  *
- * Prompts you to choose which QA user(s) to run tests as, then launches
- * Playwright with the matching per-user project(s).
+ * Asks which environment and which browsers to run. Each question accepts ALL.
+ * Every configured QA role is included.
  *
  * Usage:
- *   npm run test:users                 # interactive prompt
- *   npm run test:users -- --headed     # extra args are forwarded to Playwright
- *   TEST_USERS=user1,user3 npm run test:users   # non-interactive (e.g. CI)
- *   TEST_USERS=all npm run test:users
+ *   npm test                                              # prompts
+ *   npm test -- --headed                                  # extra args go to Playwright
+ *   TEST_ENV=staging TEST_BROWSERS=chrome,firefox npm test
+ *   TEST_ENV=all TEST_BROWSERS=all npm test
  */
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { users } from '../config/users.js';
-import { browserTargets } from '../playwright.config.js';
+import { browserTargets, environmentTargets } from '../playwright.config.js';
 
 /**
  * @param {string} question
@@ -31,75 +31,108 @@ function ask(question) {
 }
 
 /**
- * Resolve a raw selection string ("1,3", "[1,3]", "all", "user1") into user records.
  * @param {string} raw
+ * @param {Array<{id: string, label: string}>} options
  */
-function resolveSelection(raw) {
+function resolveOptions(raw, options) {
   const value = (raw || '').trim();
-  if (/^all$/i.test(value)) {
-    return users.slice();
-  }
+  if (/^all$/i.test(value)) return options.slice();
 
   const tokens = value
     .replace(/[[\]]/g, '')
     .split(',')
-    .map((t) => t.trim())
+    .map((token) => token.trim())
     .filter(Boolean);
 
   const selected = [];
   for (const token of tokens) {
-    let user;
+    const lowered = token.toLowerCase();
+    let match;
     if (/^\d+$/.test(token)) {
-      user = users[Number(token) - 1]; // 1-based index
+      match = options[Number(token) - 1];
+    } else if (lowered === 'safari') {
+      match = options.find((option) => option.id === 'webkit');
     } else {
-      user = users.find((u) => u.key === token || u.label.toLowerCase() === token.toLowerCase());
+      match = options.find(
+        (option) => option.id === lowered || option.label.toLowerCase() === lowered
+      );
     }
-    if (user && !selected.includes(user)) {
-      selected.push(user);
-    }
+    if (match && !selected.includes(match)) selected.push(match);
   }
   return selected;
 }
 
-function printMenu() {
-  console.log('\n=== Franchise Registry — select QA user(s) to test ===\n');
-  users.forEach((u, i) => {
-    console.log(`  ${i + 1}. ${u.label}  (${u.key})`);
+/**
+ * @param {string} title
+ * @param {Array<{id: string, label: string}>} options
+ * @param {string} hint
+ */
+function printMenu(title, options, hint) {
+  console.log(`\n=== ${title} ===\n`);
+  options.forEach((option, index) => {
+    console.log(`  ${index + 1}. ${option.label}`);
   });
-  console.log('  ALL. Run tests for every user\n');
-  console.log('Enter one or more numbers as an array (e.g. 1,3) or type ALL.');
+  console.log('  ALL. Run all of the above\n');
+  console.log(hint);
+}
+
+function projectName(envId, userKey, browserId) {
+  const browserName = browserId === 'chrome' ? userKey : `${userKey}-${browserId}`;
+  return `${envId}-${browserName}`;
+}
+
+async function choose(envName, current, title, options, hint, emptyMessage) {
+  let raw = current;
+  if (!raw) {
+    printMenu(title, options, hint);
+    raw = await ask('\nYour selection: ');
+  }
+  const selected = resolveOptions(raw, options);
+  if (selected.length === 0) {
+    console.error(`\n${emptyMessage}\n`);
+    process.exit(1);
+  }
+  return selected;
 }
 
 async function main() {
-  // Non-interactive path (env var), handy for CI or scripted runs.
-  let selection = process.env.TEST_USERS;
-
-  if (!selection) {
-    printMenu();
-    selection = await ask('\nYour selection: ');
-  }
-
-  const selected = resolveSelection(selection);
-
-  if (selected.length === 0) {
-    console.error('\nNo valid users selected. Exiting.\n');
-    process.exit(1);
-  }
-
-  const projectArgs = selected.flatMap((u) =>
-    browserTargets.flatMap((target) => [
-      '--project',
-      target.id === 'chrome' ? u.key : `${u.key}-${target.id}`,
-    ])
+  const environments = await choose(
+    'TEST_ENV',
+    process.env.TEST_ENV,
+    'Franchise Registry — select environment',
+    environmentTargets,
+    'Enter 1, 2, or ALL.',
+    'No valid environment selected. Exiting.'
   );
-  const passThrough = process.argv.slice(2); // forward extra flags to Playwright
+  const browsers = await choose(
+    'TEST_BROWSERS',
+    process.env.TEST_BROWSERS,
+    'Franchise Registry — select browsers',
+    browserTargets,
+    'Enter one or more numbers (e.g. 1,3) or type ALL.',
+    'No valid browsers selected. Exiting.'
+  );
+  const projectArgs = environments.flatMap((env) =>
+    users.flatMap((user) =>
+      browsers.flatMap((browser) => ['--project', projectName(env.id, user.key, browser.id)])
+    )
+  );
+  const passThrough = process.argv.slice(2);
+  const testEnv = environments.length === environmentTargets.length
+    ? 'all'
+    : environments.map((env) => env.id).join(',');
 
-  console.log(`\nRunning tests as: ${selected.map((u) => `${u.label} (${u.key})`).join(', ')}\n`);
+  console.log(
+    `\nEnvironment: ${environments.map((env) => env.label).join(', ')}` +
+      `\nBrowsers: ${browsers.map((browser) => browser.label).join(', ')}\n`
+  );
 
-  // Build a single command string to avoid the Node DEP0190 warning that
-  // occurs when passing an args array together with `shell: true`.
   const command = ['npx', 'playwright', 'test', ...projectArgs, ...passThrough].join(' ');
-  const child = spawn(command, { stdio: 'inherit', shell: true });
+  const child = spawn(command, {
+    stdio: 'inherit',
+    shell: true,
+    env: { ...process.env, TEST_ENV: testEnv },
+  });
 
   child.on('exit', (code) => process.exit(code ?? 0));
 }

@@ -19,9 +19,9 @@ import { startApiCapture, saveApiManifest } from './support/apiCapture.js';
  * portal runs. Each role's steps live in its own file under `tests/flows/`.
  */
 test.describe('End-to-end role flows', () => {
-  test('runs the automation for the current user only', async ({ page, loginPage, currentUser, browserName }, testInfo) => {
+  test('runs the automation for the current user only', async ({ page, loginPage, currentUser, browserName }) => {
     // These flows visit many pages and run many named cases; give them room.
-    test.setTimeout(360_000);
+    test.setTimeout(600_000);
 
     // Capture every fetch/XHR API call for the API Verification report section.
     const apiCalls = startApiCapture(page, browserName);
@@ -51,7 +51,7 @@ test.describe('End-to-end role flows', () => {
       }
     } finally {
       // Always save whatever API calls we observed, even if a case failed.
-      saveApiManifest(currentUser, apiCalls, testInfo.project.name);
+      saveApiManifest(currentUser, apiCalls);
     }
   });
 });

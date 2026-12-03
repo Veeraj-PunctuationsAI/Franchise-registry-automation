@@ -1,4 +1,6 @@
+import { test } from '@playwright/test';
 import { writeFileSync, mkdirSync } from 'node:fs';
+import { targetLabel } from './report.js';
 
 const API_DIR = 'report-data-api';
 
@@ -63,23 +65,17 @@ export function startApiCapture(page, browserName) {
 }
 
 /** Persist the captured API calls for this user and browser so the PDF can list them. */
-export function saveApiManifest(currentUser, calls, projectName = currentUser.key) {
+export function saveApiManifest(currentUser, calls) {
   mkdirSync(API_DIR, { recursive: true });
-  const suffix = projectName.slice(projectName.lastIndexOf('-') + 1);
-  const targets = {
-    firefox: 'Desktop Firefox',
-    webkit: 'Desktop Safari',
-    edge: 'Desktop Edge',
-    iphone: 'iPhone 14',
-    pixel: 'Pixel 7',
-  };
+  const project = test.info().project;
+  const projectName = project.name;
   writeFileSync(
     `${API_DIR}/${projectName}.json`,
     JSON.stringify(
       {
         project: projectName,
         label: currentUser.label,
-        target: targets[suffix] || 'Desktop Chrome',
+        target: targetLabel(project),
         calls,
       },
       null,

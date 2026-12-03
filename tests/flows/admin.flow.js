@@ -1,5 +1,4 @@
-import { expect } from '@playwright/test';
-import { clickAllNavLinksExceptLast } from './navHelper.js';
+import { clickAllNavLinksExceptLast, openMainNav } from './navHelper.js';
 import { check, assertAllPassed } from '../support/report.js';
 
 /**
@@ -25,7 +24,7 @@ export async function runAdminFlow(page, currentUser) {
         actual: 'Login succeeded and the authenticated portal shell with its main navigation was displayed.',
       },
       async () => {
-        await expect(page.getByRole('navigation', { name: 'Main navigation' })).toBeVisible();
+        await openMainNav(page);
       }
     )
   );

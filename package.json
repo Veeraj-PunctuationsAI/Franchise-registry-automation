@@ -4,7 +4,7 @@
   "description": "End-to-end test automation framework for the Franchise Registry using Playwright and JavaScript",
   "type": "module",
   "scripts": {
-    "test": "playwright test",
+    "test": "node scripts/run-tests.mjs",
     "test:chrome": "playwright test --project=lenderAdmin --project=lender --project=admin --project=franchisor",
     "test:cross": "playwright test",
     "test:users": "node scripts/run-tests.mjs",

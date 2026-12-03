@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import { clickAllNavLinksExceptLast } from './navHelper.js';
+import { clickAllNavLinksExceptLast, openMainNav } from './navHelper.js';
 import { check, assertAllPassed } from '../support/report.js';
 
 /** A list name that will not collide with lists already on the shared account. */
@@ -15,55 +15,119 @@ async function dismissNewListDialog(page) {
   await expect(dialog).toBeHidden();
 }
 
-/**
- * Delete one list this suite created earlier. Never touches My Portfolio, Test 1,
- * or Test 2. Returns false when none are left.
- */
-async function deleteOneLeftoverQaList(page, keepName) {
-  const leftovers = page.getByRole('button', { name: /^QA Auto\b/ });
-  const count = await leftovers.count();
-  for (let i = 0; i < count; i += 1) {
-    const button = leftovers.nth(i);
-    const label = (await button.innerText()).split('\n')[0].trim();
-    if (keepName && label.startsWith(keepName)) continue;
+/** On a phone the lists are a "Your lists" dropdown; on desktop they are sidebar buttons. */
+function listDropdown(page) {
+  return page.getByRole('combobox', { name: 'Your lists' });
+}
 
-    const listButton = page.getByRole('button', { name: new RegExp(`^${escapeRegExp(label)}\\b`) });
-    await listButton.click();
-    await page.getByRole('button', { name: 'List settings' }).click();
-    await page.getByRole('button', { name: 'Delete list' }).click();
-    await page.getByRole('button', { name: 'Delete list' }).last().click();
-    await expect(listButton).toHaveCount(0);
-    return true;
+/** Names of the saved lists, without the "(2)" brand count the dropdown adds. */
+async function savedListNames(page) {
+  await expect(page.getByRole('button', { name: 'New list' })).toBeVisible();
+  const dropdown = listDropdown(page);
+  const names = async () => {
+    if (await dropdown.isVisible()) {
+      const options = await dropdown.locator('option:not([disabled])').allInnerTexts();
+      return options
+        .map((t) => t.replace(/\s*\(\d+\)\s*$/, '').trim())
+        .filter((t) => t && t !== 'Choose a list');
+    }
+    const buttons = await page
+      .getByRole('navigation', { name: 'Your lists' })
+      .getByRole('button')
+      .allInnerTexts();
+    return buttons.map((t) => t.split('\n')[0].trim());
+  };
+  await expect.poll(names).toContain('My Portfolio');
+  return names();
+}
+
+/** Open a saved list by its exact name and wait for its heading. */
+async function openList(page, name) {
+  const dropdown = listDropdown(page);
+  if (await dropdown.isVisible()) {
+    const option = dropdown
+      .locator('option')
+      .filter({ hasText: new RegExp(`^\\s*${escapeRegExp(name)}\\s*\\(\\d+\\)\\s*$`) });
+    await dropdown.selectOption({ label: (await option.first().innerText()).trim() });
+  } else {
+    await page.getByRole('button', { name: new RegExp(`^${escapeRegExp(name)}\\b`) }).click();
   }
-  return false;
+  await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
+}
+
+async function deleteList(page, name) {
+  await openList(page, name);
+  await page.getByRole('button', { name: 'List settings' }).click();
+  await page.getByRole('button', { name: 'Delete list' }).click();
+  await page.getByRole('button', { name: 'Delete list' }).last().click();
+
+  // Another run may have deleted it first; the app then says it couldn't find the list.
+  const notFound = page.getByText(/list wasn.t deleted/i);
+  const dialog = page.getByRole('heading', { name: /^Delete “/ });
+  await expect
+    .poll(async () => (await notFound.isVisible()) || !(await dialog.isVisible()))
+    .toBe(true);
+  if (await notFound.isVisible()) await page.reload();
+  await expect.poll(() => savedListNames(page)).not.toContain(name);
+}
+
+const QA_LIST = /^QA Auto (?:List|Brand) (\d+)$/;
+const STALE_AFTER_MS = 20 * 60 * 1000;
+
+/**
+ * Remove QA Auto lists left behind by earlier runs (a run that timed out never
+ * reaches its own cleanup). Only lists older than 20 minutes are removed, so a
+ * run going on in parallel keeps its own list. Never touches My Portfolio,
+ * Test 1, or Test 2.
+ */
+async function deleteStaleQaLists(page) {
+  const isStale = (name) => {
+    const match = name.match(QA_LIST);
+    return !!match && Date.now() - Number(match[1]) > STALE_AFTER_MS;
+  };
+  for (const name of (await savedListNames(page)).filter(isStale)) {
+    // A run in parallel may be clearing the same lists, so re-check before each delete.
+    if (!(await savedListNames(page)).includes(name)) continue;
+    try {
+      await deleteList(page, name);
+    } catch {
+      await page.goto('/lender/portfolio');
+    }
+  }
+}
+
+/** Lists the read-only portfolio cases rely on. Created once if an account lacks them, never deleted. */
+const FIXTURE_LISTS = ['Test 1', 'Test 2'];
+
+async function ensureFixtureLists(page) {
+  await page.goto('/lender/portfolio');
+  for (const name of FIXTURE_LISTS) {
+    if ((await savedListNames(page)).includes(name)) continue;
+    await createQaList(page, name);
+    await page.goto('/lender/portfolio');
+  }
 }
 
 /**
- * Create a uniquely named list. When the account is at the 25-list cap, delete
- * one leftover QA Auto list and try again so a previous run cannot block this one.
+ * Create a list. Old QA Auto lists are cleared first so the 25-list cap does
+ * not block the create.
  */
 async function createQaList(page, name) {
   await page.goto('/lender/portfolio');
+  await deleteStaleQaLists(page);
+
+  await dismissNewListDialog(page);
+  await page.getByRole('button', { name: 'New list' }).click();
+  await page.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
+  await page.getByRole('button', { name: 'Create list' }).click();
   const heading = page.getByRole('heading', { name, exact: true });
   const blocked = page.getByText(/list wasn.t created/i);
-
-  for (let attempt = 0; attempt < 26; attempt += 1) {
-    await dismissNewListDialog(page);
-    await page.getByRole('button', { name: 'New list' }).click();
-    await page.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
-    await page.getByRole('button', { name: 'Create list' }).click();
-    await expect(heading.or(blocked)).toBeVisible();
-    if (await heading.isVisible()) return;
-
-    await dismissNewListDialog(page);
-    const removed = await deleteOneLeftoverQaList(page, name);
-    if (!removed) {
-      throw new Error(
-        'The account is at the 25-list limit and no leftover QA Auto list could be removed.'
-      );
-    }
+  await expect(heading.or(blocked)).toBeVisible();
+  if (await blocked.isVisible()) {
+    throw new Error(
+      'The account is at the 25-list limit. Only QA Auto lists older than 20 minutes are removed automatically; delete other unused lists on this account.'
+    );
   }
-  throw new Error(`Could not create the list "${name}" after removing leftover QA Auto lists.`);
 }
 
 /**
@@ -71,15 +135,10 @@ async function createQaList(page, name) {
  * Confirms the delete dialog so the shared account does not keep the list.
  */
 async function deleteListIfPresent(page, name) {
+  if (page.isClosed()) return;
   await dismissNewListDialog(page);
-  const listButton = page.getByRole('button', { name: new RegExp(`^${escapeRegExp(name)}\\b`) });
-  if ((await listButton.count()) === 0) return;
-
-  await listButton.click();
-  await page.getByRole('button', { name: 'List settings' }).click();
-  await page.getByRole('button', { name: 'Delete list' }).click();
-  await page.getByRole('button', { name: 'Delete list' }).last().click();
-  await expect(listButton).toHaveCount(0);
+  if (!(await savedListNames(page)).includes(name)) return;
+  await deleteList(page, name);
 }
 
 /** @param {string} value */
@@ -108,9 +167,9 @@ function escapeRegExp(value) {
  * End-to-end automation for the Lender user (portal: /lender).
  *
  * Most cases only read the page. The portfolio write cases create a uniquely
- * named list and delete it before the case ends. If the account is already at
- * the 25-list cap, those cases first delete leftover QA Auto lists from earlier
- * runs. The document-request case
+ * named list and delete it before the case ends. Before creating, they delete
+ * QA Auto lists older than 20 minutes left by earlier runs, so the 25-list cap
+ * does not block them. The document-request case
  * (request a FUND report, check the inbox, then withdraw it) is commented
  * out for now. These cases do not change My Portfolio, Test 1, or Test 2,
  * and they do not send support tickets.
@@ -134,7 +193,7 @@ export async function runLenderFlow(page, currentUser) {
         actual: 'Login succeeded and the authenticated portal shell with its main navigation was displayed.',
       },
       async () => {
-        await expect(page.getByRole('navigation', { name: 'Main navigation' })).toBeVisible();
+        await openMainNav(page);
       }
     )
   );
@@ -225,10 +284,10 @@ export async function runLenderFlow(page, currentUser) {
       },
       async () => {
         await page.goto('/lender/find');
-        const opportunity = page.getByRole('link', { name: /Opportunity growth/ });
+        const opportunity = page.getByRole('link', { name: /^Opportunity/ });
         await opportunity.click();
         await expect(opportunity).toHaveAttribute('aria-current', 'page');
-        await expect(page.getByRole('link', { name: /Underwriting/ })).toBeVisible();
+        await expect(page.getByRole('link', { name: /^Underwriting/ })).toBeVisible();
       }
     )
   );
@@ -245,8 +304,11 @@ export async function runLenderFlow(page, currentUser) {
       },
       async () => {
         await page.goto('/lender/find');
-        await expect(page.getByText('Filters', { exact: true }).first()).toBeVisible();
-        await expect(page.getByText('Industry & sector')).toBeVisible();
+        await expect(page.getByText(/[\d,]+\s+brands/).first()).toBeVisible();
+        // On a phone the panel is closed behind a Filters button.
+        const filtersButton = page.getByRole('button', { name: 'Filters', exact: true });
+        if (await filtersButton.isVisible()) await filtersButton.click();
+        await expect(page.getByText('Industry & sector').filter({ visible: true }).first()).toBeVisible();
       }
     )
   );
@@ -263,9 +325,22 @@ export async function runLenderFlow(page, currentUser) {
       },
       async () => {
         await page.goto('/lender/find');
+        await expect(page.getByText(/[\d,]+\s+brands/).first()).toBeVisible();
         const fundScore = page.getByRole('button', { name: 'FUND score', exact: true });
-        await fundScore.click();
-        await expect(fundScore).toHaveClass(/text-primary/);
+        if (await fundScore.isVisible()) {
+          await fundScore.click();
+          await expect(fundScore).toHaveClass(/text-primary/);
+        } else {
+          // Phones show cards with a Sort dropdown instead of sortable columns.
+          const sort = page
+            .getByRole('combobox')
+            .filter({ has: page.locator('option', { hasText: 'FUND score' }) })
+            .filter({ visible: true })
+            .first();
+          await sort.selectOption({ label: 'Brand name' });
+          await sort.selectOption({ label: 'FUND score' });
+          await expect(sort.locator('option:checked')).toHaveText('FUND score');
+        }
       }
     )
   );
@@ -282,8 +357,17 @@ export async function runLenderFlow(page, currentUser) {
       },
       async () => {
         await page.goto('/lender/find');
-        await page.getByRole('link', { name: 'Go to next page' }).click();
-        await expect(page.getByRole('link', { name: 'Page 2' })).toHaveAttribute('aria-current', 'page');
+        const next = page.getByRole('link', { name: 'Go to next page' });
+        const onPage2 = /[?&]page=2(&|$)/;
+        // Production can be slow to load the next page; retry the click until the URL changes.
+        await expect(async () => {
+          if (!onPage2.test(page.url())) await next.click({ timeout: 10_000 });
+          await expect(page).toHaveURL(onPage2, { timeout: 10_000 });
+        }).toPass({ timeout: 45_000 });
+        // Desktop marks the "Page 2" link as current; phones show "Page 2 of N" text instead.
+        const desktopPage2 = page.getByRole('link', { name: 'Page 2', exact: true }).and(page.locator('[aria-current="page"]'));
+        const phonePage2 = page.getByText(/^Page 2 of \d/).filter({ visible: true });
+        await expect(desktopPage2.or(phonePage2).first()).toBeVisible();
       }
     )
   );
@@ -300,8 +384,13 @@ export async function runLenderFlow(page, currentUser) {
       },
       async () => {
         await page.goto('/lender/find');
-        await page.getByRole('link', { name: 'Kiddie Academy' }).first().click();
-        await expect(page).not.toHaveURL(/\/lender\/find\/?$/);
+        const brandLink = page.getByRole('link', { name: 'Kiddie Academy' }).filter({ visible: true }).first();
+        const onFind = /\/lender\/find\/?(\?.*)?$/;
+        // The results list can still be redrawing on first load; retry until the profile opens.
+        await expect(async () => {
+          if (onFind.test(page.url())) await brandLink.click({ timeout: 10_000 });
+          await expect(page).not.toHaveURL(onFind, { timeout: 10_000 });
+        }).toPass({ timeout: 45_000 });
         await expect(page.getByRole('heading', { name: /Kiddie Academy/ }).first()).toBeVisible();
       }
     )
@@ -371,11 +460,10 @@ export async function runLenderFlow(page, currentUser) {
         actual: 'The Portfolio page loaded and the existing lists were displayed.',
       },
       async () => {
-        await page.goto('/lender/portfolio');
+        await ensureFixtureLists(page);
         await expect(page.getByRole('heading', { name: 'Portfolio', exact: true })).toBeVisible();
-        await expect(page.getByRole('button', { name: /^My Portfolio/ })).toBeVisible();
-        await expect(page.getByRole('button', { name: /Test 1/ })).toBeVisible();
-        await expect(page.getByRole('button', { name: /Test 2/ })).toBeVisible();
+        const names = await savedListNames(page);
+        expect(names, 'Saved lists on this account').toEqual(expect.arrayContaining(['My Portfolio', 'Test 1', 'Test 2']));
       }
     )
   );
@@ -391,9 +479,8 @@ export async function runLenderFlow(page, currentUser) {
         actual: 'The selected list opened and its heading was displayed.',
       },
       async () => {
-        await page.goto('/lender/portfolio');
-        await page.getByRole('button', { name: /Test 1/ }).click();
-        await expect(page.getByRole('heading', { name: 'Test 1', exact: true })).toBeVisible();
+        await ensureFixtureLists(page);
+        await openList(page, 'Test 1');
       }
     )
   );
@@ -410,9 +497,14 @@ export async function runLenderFlow(page, currentUser) {
       },
       async () => {
         await page.goto('/lender/portfolio');
-        await page.getByRole('button', { name: /^My Portfolio/ }).click();
-        await page.getByRole('searchbox', { name: 'Search this list' }).fill('Kiddie');
-        await expect(page.getByRole('link', { name: 'Kiddie Academy' })).toBeVisible();
+        await savedListNames(page);
+        await openList(page, 'My Portfolio');
+        // Search for a brand that is actually in this account's list, since staging and production differ.
+        const brandLinks = page.locator('main a[href*="/brands/"]').filter({ visible: true });
+        await expect(brandLinks.first()).toBeVisible();
+        const brand = (await brandLinks.first().innerText()).trim();
+        await page.getByRole('searchbox', { name: 'Search this list' }).fill(brand);
+        await expect(page.getByRole('link', { name: brand, exact: true }).filter({ visible: true })).toBeVisible();
       }
     )
   );
@@ -487,7 +579,7 @@ export async function runLenderFlow(page, currentUser) {
         const name = uniqueListName('List');
         try {
           await createQaList(page, name);
-          await expect(page.getByRole('button', { name: new RegExp(`^${escapeRegExp(name)}\\b`) })).toBeVisible();
+          await expect.poll(() => savedListNames(page)).toContain(name);
         } finally {
           await deleteListIfPresent(page, name);
         }
@@ -514,9 +606,17 @@ export async function runLenderFlow(page, currentUser) {
           await page.getByRole('button', { name: 'Add a brand' }).click();
           await page.getByRole('searchbox', { name: /Search for a brand to add/ }).fill('Smoothie King');
           await page.getByRole('button', { name: /^Smoothie King/ }).click();
-          await expect(page.getByRole('link', { name: 'Smoothie King' })).toBeVisible();
+          // On a phone the add panel stays open until Done.
+          const done = page.getByRole('button', { name: 'Done', exact: true });
+          if (await done.isVisible()) await done.click();
+          await expect(page.getByRole('link', { name: 'Smoothie King' }).filter({ visible: true })).toBeVisible();
 
-          await page.getByRole('button', { name: /Remove Smoothie King/ }).click();
+          // On a phone the remove button is inside the card's "More" section.
+          const remove = page.getByRole('button', { name: /Remove Smoothie King/ });
+          if (!(await remove.isVisible())) {
+            await page.getByText('More', { exact: true }).filter({ visible: true }).first().click();
+          }
+          await remove.click();
           await page.getByRole('button', { name: 'Remove brand' }).click();
           await expect(page.getByRole('link', { name: 'Smoothie King' })).toHaveCount(0);
         } finally {
@@ -600,7 +700,8 @@ export async function runLenderFlow(page, currentUser) {
         await page.goto('/support');
         await expect(page.getByRole('heading', { name: 'Help & Support', exact: true })).toBeVisible();
         await expect(page.getByRole('heading', { name: 'Your tickets' })).toBeVisible();
-        await expect(page.getByRole('button', { name: 'New request' })).toBeVisible();
+        // Production labels the button "New request"; staging labels it "Contact Support".
+        await expect(page.getByRole('button', { name: /^(New request|Contact Support)$/ })).toBeVisible();
         await expect(page.getByRole('combobox', { name: /Status/ })).toBeVisible();
       }
     )
@@ -618,8 +719,13 @@ export async function runLenderFlow(page, currentUser) {
       },
       async () => {
         await page.goto('/support');
-        await page.getByRole('link', { name: 'Email Test' }).click();
-        await expect(page.getByRole('heading', { name: /Email Test/ })).toBeVisible();
+        const ticket = page.getByRole('link', { name: 'Email Test' });
+        const heading = page.getByRole('heading', { name: /Email Test/ });
+        // Safari can take the click before the page is interactive, so retry until it opens.
+        await expect(async () => {
+          if (!(await heading.isVisible())) await ticket.click();
+          await expect(heading).toBeVisible({ timeout: 5_000 });
+        }).toPass({ timeout: 30_000 });
       }
     )
   );
@@ -636,6 +742,10 @@ export async function runLenderFlow(page, currentUser) {
       },
       async () => {
         await page.goto('/lender');
+        // On a phone the header search is behind a "Search brands" button.
+        const searchButton = page.getByRole('button', { name: 'Search brands', exact: true });
+        await expect(page.getByRole('button', { name: 'My account' })).toBeVisible();
+        if (await searchButton.isVisible()) await searchButton.click();
         const search = page.getByRole('combobox', { name: /Search brands, sectors and owners/ });
         await search.click();
         await search.fill('Kiddie');
