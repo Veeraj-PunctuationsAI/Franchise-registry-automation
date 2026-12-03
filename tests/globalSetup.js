@@ -1,6 +1,7 @@
 import { rmSync, mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 
 export const RUN_LOCK = 'report/.run-lock';
+export const REPORT_VERSION_FILE = 'report-data/report-version.txt';
 
 function isAlive(pid) {
   try {
@@ -35,5 +36,7 @@ export default function globalSetup() {
     rmSync(dir, { recursive: true, force: true });
     mkdirSync(dir, { recursive: true });
   }
+  // Kept with the run so `npm run report:pdf` later prints the same version on the cover.
+  writeFileSync(REPORT_VERSION_FILE, (process.env.REPORT_VERSION || '1.0').trim());
   console.log('[globalSetup] cleared screenshots/, report-data/ and report-data-api/ for a fresh run');
 }

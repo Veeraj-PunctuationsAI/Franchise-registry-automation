@@ -59,6 +59,32 @@ export function readJsonDir(dir) {
     .map((f) => JSON.parse(readFileSync(`${dir}/${f}`, 'utf-8')));
 }
 
+const LOGO_PATH = 'assets/franchise-registry-logo.webp';
+const REPORT_VERSION_FILE = 'report-data/report-version.txt';
+
+function logoTag() {
+  if (!existsSync(LOGO_PATH)) return '<div class="cover-logo-text">Franchise Registry</div>';
+  const data = readFileSync(LOGO_PATH).toString('base64');
+  return `<img class="cover-logo" alt="Franchise Registry" src="data:image/webp;base64,${data}"/>`;
+}
+
+/** Version asked by the test runner, or the one saved with the last run. */
+function reportVersion() {
+  const fromEnv = (process.env.REPORT_VERSION || '').trim();
+  if (fromEnv) return fromEnv;
+  if (existsSync(REPORT_VERSION_FILE)) return readFileSync(REPORT_VERSION_FILE, 'utf-8').trim() || '1.0';
+  return '1.0';
+}
+
+/** "https://api.example.com/notifications/unread-count" becomes "/notifications/unread-count". */
+function endpointPath(url) {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return String(url || '');
+  }
+}
+
 function statusPill(status) {
   const cls = status >= 200 && status < 300 ? 'ok' : status >= 300 && status < 400 ? 'warn' : 'err';
   return `<span class="pill ${cls}">${status}</span>`;
@@ -148,7 +174,7 @@ function buildRunDetails(caseEntries, apiEntries) {
     )
     .join('');
 
-  return `<section class="details">
+  return `<section class="details" id="details">
     <div class="section-tag">RUN DETAILS</div>
     <h2 class="section-title">Environments and browsers</h2>
     <p class="section-desc">This run used the environments and browsers below. Each results page is labeled with the browser or device that produced its screenshot.</p>
@@ -181,17 +207,85 @@ function runBanner(target, role) {
   </div>`;
 }
 
-/** Sort cases into report order and give each its TC id, so the summary and the results pages agree. */
-function numberCases(caseEntries) {
-  caseEntries.sort(
-    (a, b) =>
-      a.label.localeCompare(b.label) ||
-      (a.target || '').localeCompare(b.target || '') ||
-      a.order - b.order
+const ENV_ORDER = ['Staging', 'Production', ''];
+const DEVICE_ORDER = ['Desktop Chrome', 'Desktop Edge', 'Desktop Firefox', 'Desktop Safari', 'iPhone 14', 'Pixel 7'];
+
+function rank(list, value) {
+  const i = list.indexOf(value);
+  return i === -1 ? list.length : i;
+}
+
+/**
+ * Group runs by functionality: one group per role and test case, holding that
+ * case's run on every environment and device. Each group gets one TC id, and
+ * the runs inside it are ordered by environment, then device.
+ */
+function groupByFunctionality(caseEntries) {
+  const groups = new Map();
+  for (const c of caseEntries) {
+    const key = `${c.label}||${c.title || c.name || ''}`;
+    if (!groups.has(key)) groups.set(key, { role: c.label, title: c.title || c.name || '', order: c.order, runs: [] });
+    const group = groups.get(key);
+    group.order = Math.min(group.order, c.order);
+    group.runs.push(c);
+  }
+  const ordered = [...groups.values()].sort(
+    (a, b) => a.role.localeCompare(b.role) || a.order - b.order || a.title.localeCompare(b.title)
   );
-  caseEntries.forEach((c, i) => {
-    c.tcId = `TC-${String(i + 1).padStart(3, '0')}`;
+  ordered.forEach((group, i) => {
+    group.tcId = `TC-${String(i + 1).padStart(3, '0')}`;
+    group.anchor = `tc-${i + 1}`;
+    group.runs.sort((a, b) => {
+      const ta = parseTarget(a.target);
+      const tb = parseTarget(b.target);
+      return (
+        rank(ENV_ORDER, ta.env) - rank(ENV_ORDER, tb.env) ||
+        rank(DEVICE_ORDER, ta.browser || 'Desktop Chrome') - rank(DEVICE_ORDER, tb.browser || 'Desktop Chrome')
+      );
+    });
+    for (const run of group.runs) run.tcId = group.tcId;
   });
+  return ordered;
+}
+
+function roleAnchor(role) {
+  return `role-${role.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+}
+
+/** Table of contents. Page numbers come from a first rendering pass; links work in any PDF viewer. */
+function buildIndex(groups, hasApi, pages) {
+  const pageOf = (anchor) => `<span class="idx-page">${pages[anchor] ?? ''}</span>`;
+  const line = (anchor, label, cls = '') =>
+    `<a class="idx-line ${cls}" href="#${anchor}"><span class="idx-label">${label}</span><span class="idx-dots"></span>${pageOf(anchor)}</a>`;
+
+  let rows = line('details', 'Environments and browsers', 'idx-top');
+  rows += line('summary', 'Test summary', 'idx-top');
+  if (groups.length) rows += line('results', 'Test case results', 'idx-top');
+
+  let currentRole = '';
+  for (const group of groups) {
+    if (group.role !== currentRole) {
+      currentRole = group.role;
+      rows += line(roleAnchor(group.role), escapeHtml(group.role), 'idx-role');
+    }
+    const failed = group.runs.filter((r) => r.status !== 'passed').length;
+    const status = failed
+      ? `<span class="idx-fail">${failed} of ${group.runs.length} failed</span>`
+      : `<span class="idx-pass">${group.runs.length} passed</span>`;
+    rows += line(
+      group.anchor,
+      `<strong>${group.tcId}</strong> ${escapeHtml(group.title)} ${status}`,
+      'idx-case'
+    );
+  }
+  if (hasApi) rows += line('api', 'API verification', 'idx-top idx-end');
+
+  return `<section class="index-page" id="index">
+    <div class="section-tag">INDEX</div>
+    <h2 class="section-title">Contents</h2>
+    <p class="section-desc">Each test case lists its screenshots from every environment and device together. Select a line to jump to it.</p>
+    <div class="idx">${rows}</div>
+  </section>`;
 }
 
 function percent(part, whole) {
@@ -248,6 +342,7 @@ function buildSummary(caseEntries, apiEntries) {
 
   const failedRows = caseEntries
     .filter((c) => c.status !== 'passed')
+    .sort((a, b) => a.tcId.localeCompare(b.tcId))
     .map(
       (c) => `<tr>
         <td class="nowrap"><strong>${escapeHtml(c.tcId)}</strong></td>
@@ -259,7 +354,7 @@ function buildSummary(caseEntries, apiEntries) {
     )
     .join('');
 
-  return `<section class="summary-page">
+  return `<section class="summary-page" id="summary">
     <div class="section-tag">TEST SUMMARY</div>
     <h2 class="section-title">Results at a glance</h2>
     <div class="verdict ${failed === 0 ? 'ok' : 'bad'}">${escapeHtml(verdict)}</div>
@@ -296,16 +391,25 @@ function buildSummary(caseEntries, apiEntries) {
   </section>`;
 }
 
-// ---- SECTION 1: Test Case Results ------------------------------------------
-function buildCasesSection(caseEntries) {
-  if (caseEntries.length === 0) return '';
+/** Heading at the top of a functionality: TC id, title, and the result on each environment and device. */
+function functionalityHeader(group) {
+  const chips = group.runs
+    .map((r) => {
+      const t = parseTarget(r.target);
+      const where = `${t.env ? `${t.env} · ` : ''}${t.browser || 'Desktop Chrome'}`;
+      return `<span class="chip ${r.status}">${r.status === 'passed' ? '✓' : '✗'} ${escapeHtml(where)}</span>`;
+    })
+    .join('');
+  return `<div class="func-head">
+    <div class="func-kicker">${escapeHtml(group.role)} · ${group.tcId}</div>
+    <div class="func-title">${escapeHtml(group.title)}</div>
+    <div class="chips">${chips}</div>
+  </div>`;
+}
 
-  const groups = {};
-  for (const e of caseEntries) {
-    const key = e.target ? `${e.label} · ${e.target}` : e.label;
-    if (!groups[key]) groups[key] = [];
-    groups[key].push(e);
-  }
+// ---- SECTION 2: Test Case Results ------------------------------------------
+function buildCasesSection(caseEntries, groups) {
+  if (caseEntries.length === 0) return '';
 
   const total = caseEntries.length;
   const passed = caseEntries.filter((e) => e.status === 'passed').length;
@@ -313,24 +417,33 @@ function buildCasesSection(caseEntries) {
 
   let html = '';
 
-  // Each case starts a new page so the banner is the top of that screenshot page.
+  // Each run starts a new page so the device banner is the top of that screenshot page.
   let opened = false;
-  for (const cases of Object.values(groups)) {
-    for (const c of cases) {
+  let currentRole = '';
+  for (const group of groups) {
+    group.runs.forEach((c, runIndex) => {
       const id = c.tcId;
       const actual = clip(c.status === 'passed' ? c.actual : c.actual || c.error);
       const intro = opened
         ? ''
-        : `<div class="section-tag">SECTION 2</div>
+        : `<div id="results" class="case-intro"><div class="section-tag">SECTION 1</div>
           <h2 class="section-title">Test Case Results</h2>
           <div class="summary">Total ${total}
             &nbsp;&middot;&nbsp; <span class="pass">Passed ${passed}</span>
             &nbsp;&middot;&nbsp; <span class="fail">Failed ${failed}</span>
-          </div>`;
+          </div></div>`;
       opened = true;
+      const firstOfRole = group.role !== currentRole;
+      currentRole = group.role;
+      const anchors =
+        runIndex === 0
+          ? `${firstOfRole ? `<div id="${roleAnchor(group.role)}"></div>` : ''}<div id="${group.anchor}"></div>`
+          : '';
       html += `<div class="case">
         ${runBanner(c.target, c.label)}
+        ${anchors}
         ${intro}
+        ${runIndex === 0 ? functionalityHeader(group) : ''}
         <div class="case-head">
           <div class="tc-id">${id}</div>
           <div class="case-body">
@@ -353,7 +466,7 @@ function buildCasesSection(caseEntries) {
         ${c.browser ? `<div class="browser-line"><strong>${escapeHtml(c.browser.split(' ')[0])}</strong> ${escapeHtml(c.browser.split(' ').slice(1).join(' '))}</div>` : ''}
         <div class="shot">${imgTag(c.screenshot)}</div>
       </div>`;
-    }
+    });
   }
   return html;
 }
@@ -377,14 +490,14 @@ function buildApiSection(apiEntries) {
 
   let html = '';
 
-  for (const entry of apiEntries) {
+  apiEntries.forEach((entry, i) => {
     const calls = entry.calls || [];
-    html += `<section class="api-block">
+    html += `<section class="api-block"${i === 0 ? ' id="api"' : ''}>
       ${runBanner(entry.target, entry.label)}
-      <div class="section-tag">SECTION 1</div>
+      <div class="section-tag">SECTION 2</div>
       <h2 class="section-title">API Verification</h2>
       <p class="section-desc">Fetch/XHR API responses observed while logging in and loading the
-        captured pages. Query parameters are removed from URLs for safer client sharing.</p>
+        captured pages. Only the path of each URL is shown.</p>
       <div class="legend-title">Status codes</div>
       <div class="legend">${legend}</div>
       <div class="summary">${totalCalls} calls captured across ${apiEntries.length} runs
@@ -392,7 +505,7 @@ function buildApiSection(apiEntries) {
       <h3 class="group">${escapeHtml(entry.label)} <span class="count">(${calls.length} calls)</span></h3>`;
     if (calls.length === 0) {
       html += `<p class="section-desc">No API calls captured.</p></section>`;
-      continue;
+      return;
     }
     html += `<table class="api">
       <thead><tr>
@@ -404,19 +517,19 @@ function buildApiSection(apiEntries) {
         <td>${escapeHtml(c.method)}</td>
         <td>${statusPill(c.status)}</td>
         <td>${c.ms == null ? '&mdash;' : `${c.ms} ms`}</td>
-        <td class="endpoint">${escapeHtml(c.endpoint)}</td>
+        <td class="endpoint">${escapeHtml(endpointPath(c.endpoint))}</td>
       </tr>`;
     }
     html += `</tbody></table></section>`;
-  }
+  });
   return html;
 }
 
 /**
- * Build the full report HTML (cover + both sections). Exported so it can be
- * previewed/screenshotted without producing a PDF.
+ * Build the full report HTML. Exported so it can be previewed/screenshotted
+ * without producing a PDF. `pages` maps index anchors to page numbers.
  */
-export function buildReportHtml(caseEntries, apiEntries) {
+export function buildReportHtml(caseEntries, apiEntries, pages = {}) {
   const now = new Date();
   const dateStr = now.toLocaleDateString(undefined, {
     weekday: 'long',
@@ -437,77 +550,84 @@ export function buildReportHtml(caseEntries, apiEntries) {
   const totalApi = apiEntries.reduce((n, e) => n + (e.calls ? e.calls.length : 0), 0);
   const roleCount = new Set(caseEntries.map((e) => e.label)).size || apiEntries.length;
 
+  const failedCases = totalCases - passedCases;
+  const monthYear = `${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
+
   const cover = `<section class="cover">
-    <div class="cover-bg">
-      <span class="blob b1"></span>
-      <span class="blob b2"></span>
-      <span class="blob b3"></span>
-      <div class="cover-inner">
-        <div class="cover-badge">FR</div>
-        <div class="cover-kicker">AUTOMATION TEST REPORT</div>
-        <h1 class="cover-title">Franchise Registry</h1>
-        <div class="cover-sub">End-to-end QA automation across all user portals</div>
-        <div class="cover-rule"></div>
-        <div class="cover-stats">
-          <div class="stat"><div class="n">${totalCases}</div><div class="l">Test Cases</div></div>
-          <div class="stat"><div class="n">${passRate}%</div><div class="l">Passed</div></div>
-          <div class="stat"><div class="n">${totalApi}</div><div class="l">API Calls</div></div>
-          <div class="stat"><div class="n">${roleCount}</div><div class="l">User Roles</div></div>
-        </div>
-        <table class="cover-meta">
-          <tr><td class="k">Report</td><td class="v">Franchise Registry</td></tr>
-          <tr><td class="k">Date</td><td class="v">${escapeHtml(dateStr)}</td></tr>
-          <tr><td class="k">Time</td><td class="v">${escapeHtml(timeStr)}</td></tr>
-        </table>
-        <div class="cover-foot">Prepared by <a href="https://punctuations.ai/">punctuations.ai</a></div>
+    <div class="cover-inner">
+      ${logoTag()}
+      <h1 class="cover-title">Automation Test Report</h1>
+      <div class="cover-rule"></div>
+      <div class="cover-stats">
+        <div class="stat"><div class="n">${totalCases}</div><div class="l">Test Cases</div></div>
+        <div class="stat ok"><div class="n">${passedCases}</div><div class="l">Passed</div></div>
+        <div class="stat bad"><div class="n">${failedCases}</div><div class="l">Failed</div></div>
+        <div class="stat"><div class="n">${passRate}%</div><div class="l">Pass Rate</div></div>
+        <div class="stat"><div class="n">${totalApi}</div><div class="l">API Calls</div></div>
+        <div class="stat"><div class="n">${roleCount}</div><div class="l">User Roles</div></div>
       </div>
+      <div class="cover-date">${escapeHtml(dateStr)} · ${escapeHtml(timeStr)}</div>
+      <div class="cover-for">Prepared for <strong>Franchise Registry</strong></div>
+      <div class="cover-by">Prepared by <a href="https://punctuations.ai/">Punctuations</a></div>
+      <div class="cover-version">Version ${escapeHtml(reportVersion())} &nbsp;·&nbsp; ${monthYear}</div>
     </div>
   </section>`;
 
-  numberCases(caseEntries);
+  const groups = groupByFunctionality(caseEntries);
   const body = `${cover}
     ${buildRunDetails(caseEntries, apiEntries)}
+    ${buildIndex(groups, apiEntries.length > 0, pages)}
     ${buildSummary(caseEntries, apiEntries)}
-    ${buildApiSection(apiEntries)}
-    ${buildCasesSection(caseEntries)}`;
+    ${buildCasesSection(caseEntries, groups)}
+    ${buildApiSection(apiEntries)}`;
 
   const html = `<!doctype html><html><head><meta charset="utf-8"><style>
     body{font-family:Arial,Helvetica,sans-serif;color:#1a2b4a;margin:28px}
     h1{color:#0b3d91;margin:0 0 2px;font-size:22px}
     .generated{color:#6b7280;font-size:12px;margin-bottom:6px}
     /* Cover page */
-    .cover{height:251mm;page-break-after:always;position:relative}
-    .cover-bg{position:absolute;inset:0;border-radius:16px;overflow:hidden;
-      background:radial-gradient(circle at 78% 18%,#3b82f6 0%,rgba(59,130,246,0) 42%),
-                 linear-gradient(135deg,#0a357f 0%,#1446b4 52%,#1d4ed8 100%);
-      display:flex;align-items:center;justify-content:center}
-    .blob{position:absolute;border-radius:50%;background:#fff}
-    .b1{width:440px;height:440px;top:-150px;right:-120px;opacity:.10}
-    .b2{width:320px;height:320px;bottom:-130px;left:-90px;opacity:.08}
-    .b3{width:190px;height:190px;top:42%;left:10%;opacity:.06}
-    .cover-inner{position:relative;text-align:center;color:#fff;padding:36px}
-    .cover-badge{width:88px;height:88px;border-radius:22px;margin:0 auto 26px;
-      background:rgba(255,255,255,.16);border:2px solid rgba(255,255,255,.4);
-      display:flex;align-items:center;justify-content:center;font-size:36px;font-weight:bold;letter-spacing:1px}
-    .cover-kicker{color:#cfe0ff;font-size:13px;font-weight:bold;letter-spacing:6px;margin-bottom:12px}
-    .cover-title{color:#fff;font-size:54px;margin:0;letter-spacing:.5px}
-    .cover-sub{color:#dbe7ff;font-size:15px;margin-top:12px}
-    .cover-rule{width:120px;height:4px;background:rgba(255,255,255,.65);border-radius:2px;margin:26px auto 30px}
-    .cover-stats{display:flex;gap:16px;justify-content:center;margin-bottom:34px}
-    .stat{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.28);
-      border-radius:12px;padding:16px 22px;min-width:96px}
-    .stat .n{font-size:28px;font-weight:bold;color:#fff}
-    .stat .l{font-size:10px;letter-spacing:1.5px;text-transform:uppercase;color:#cfe0ff;margin-top:5px}
-    .cover-meta{border-collapse:collapse;font-size:13px;margin:0 auto;
-      background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.2);border-radius:12px;overflow:hidden}
-    .cover-meta td{padding:9px 20px;border-bottom:1px solid rgba(255,255,255,.14)}
-    .cover-meta tr:last-child td{border-bottom:none}
-    .cover-meta td.k{color:#cfe0ff;font-weight:bold;text-transform:uppercase;letter-spacing:1px;font-size:10px;text-align:right}
-    .cover-meta td.v{color:#fff;text-align:left;font-weight:bold}
-    .cover-foot{margin-top:34px;color:#dbe7ff;font-size:12px}
-    .cover-foot a{color:#fff;text-decoration:none;font-weight:bold}
+    .cover{height:251mm;page-break-after:always;display:flex;align-items:center;justify-content:center;background:#fff}
+    .cover-inner{text-align:center;width:100%}
+    .cover-logo{display:block;width:340px;max-width:70%;margin:0 auto 56px}
+    .cover-logo-text{font-size:30px;font-weight:bold;color:#3a45a8;margin-bottom:56px}
+    .cover-title{color:#0f2a44;font-size:44px;margin:0;font-weight:bold;letter-spacing:.3px}
+    .cover-rule{width:90px;height:3px;background:#c4661f;border-radius:2px;margin:22px auto 34px}
+    .cover-stats{display:flex;gap:10px;justify-content:center;margin:0 auto 40px;max-width:640px}
+    .stat{flex:1 1 0;border:1px solid #dde3ee;border-radius:10px;padding:12px 6px;background:#f7f9fc}
+    .stat .n{font-size:22px;font-weight:bold;color:#0f2a44}
+    .stat .l{font-size:9px;letter-spacing:1.2px;text-transform:uppercase;color:#8a93a6;margin-top:4px}
+    .stat.ok .n{color:#1a7f37}
+    .stat.bad .n{color:#c21807}
+    .cover-date{color:#1d4f91;font-size:18px;margin-bottom:46px}
+    .cover-for{color:#1a2b4a;font-size:16px;margin-bottom:8px}
+    .cover-by{color:#394867;font-size:13px;margin-bottom:8px}
+    .cover-by a{color:#394867;text-decoration:none}
+    .cover-version{color:#394867;font-size:13px}
     .details{margin-bottom:8px}
     .summary-page{break-before:page;page-break-before:always}
+    .index-page{break-before:page;page-break-before:always}
+    .idx{font-size:11px}
+    .idx-line{display:flex;align-items:baseline;gap:6px;color:#1a2b4a;text-decoration:none;padding:3px 0}
+    .idx-label{flex:0 1 auto}
+    .idx-dots{flex:1 1 auto;border-bottom:1px dotted #b8c1d1;margin:0 4px;transform:translateY(-3px)}
+    .idx-page{flex:0 0 auto;min-width:24px;text-align:right;font-weight:bold;color:#0b3d91}
+    .idx-top{font-size:13px;font-weight:bold;padding:6px 0;color:#0b3d91}
+    .idx-role{font-size:12px;font-weight:bold;margin-top:10px;padding:5px 0;border-bottom:2px solid #0b3d91}
+    .idx-case{padding-left:14px}
+    .idx-end{margin-top:10px}
+    .idx-case strong{color:#1d4ed8;margin-right:4px}
+    .idx-pass{color:#1a7f37;font-size:10px;margin-left:6px}
+    .idx-fail{color:#c21807;font-size:10px;font-weight:bold;margin-left:6px}
+    .case-intro{padding:16px 16px 6px;border-bottom:1px solid #dde3ee}
+    .case-intro .section-tag{margin-top:0}
+    .case-intro .summary{margin:0 0 6px}
+    .func-head{padding:14px 16px 10px;border-bottom:1px solid #dde3ee}
+    .func-kicker{font-size:10px;letter-spacing:1.2px;color:#8a93a6;font-weight:bold;text-transform:uppercase}
+    .func-title{font-size:17px;font-weight:bold;color:#1a2b4a;margin:3px 0 8px}
+    .chips{display:flex;flex-wrap:wrap;gap:5px}
+    .chip{font-size:10px;padding:3px 8px;border-radius:10px;font-weight:bold}
+    .chip.passed{background:#d9f7e4;color:#1a7f37}
+    .chip.failed{background:#fde2e1;color:#c21807}
     .verdict{display:inline-block;font-weight:bold;font-size:13px;padding:6px 14px;border-radius:14px;margin:4px 0 14px}
     .verdict.ok{background:#d9f7e4;color:#1a7f37}
     .verdict.bad{background:#fde2e1;color:#c21807}
@@ -578,6 +698,75 @@ export function buildReportHtml(caseEntries, apiEntries) {
   return html;
 }
 
+const FOOTER_TEMPLATE = `<div style="width:100%;font-size:9px;color:#6b7280;
+  padding:0 10mm;display:flex;justify-content:space-between;align-items:center;
+  font-family:Arial,Helvetica,sans-serif;">
+  <span><a href="https://punctuations.ai/" style="color:#6b7280;text-decoration:none;">https://punctuations.ai/</a></span>
+  <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
+</div>`;
+
+async function renderPdf(page, htmlPath, html) {
+  writeFileSync(htmlPath, html);
+  await page.goto(pathToFileURL(htmlPath).href, { waitUntil: 'load' });
+  await page.evaluate(async () => {
+    await Promise.all(
+      [...globalThis.document.images].map(
+        (img) =>
+          img.complete ||
+          new Promise((done) => {
+            img.addEventListener('load', done, { once: true });
+            img.addEventListener('error', done, { once: true });
+          })
+      )
+    );
+  });
+  return page.pdf({
+    format: 'A4',
+    printBackground: true,
+    displayHeaderFooter: true,
+    headerTemplate: '<div></div>',
+    footerTemplate: FOOTER_TEMPLATE,
+    margin: { top: '12mm', bottom: '16mm', left: '10mm', right: '10mm' },
+  });
+}
+
+/**
+ * Map each internal link target (an element id) to its 1-based page number.
+ * Chromium writes link targets as named destinations that point at a page
+ * object; the page tree gives that object's position.
+ */
+function namedDestinationPages(pdf) {
+  const text = pdf.toString('latin1');
+  const objects = new Map();
+  for (const m of text.matchAll(/(\d+) 0 obj\s*([\s\S]*?)endobj/g)) objects.set(m[1], m[2]);
+
+  const root = text.match(/\/Root (\d+) 0 R/)?.[1];
+  const pagesRoot = objects.get(root)?.match(/\/Pages (\d+) 0 R/)?.[1];
+  const order = [];
+  const walk = (id) => {
+    const obj = objects.get(id) || '';
+    const kids = obj.match(/\/Kids\s*\[([^\]]*)\]/);
+    if (!kids) {
+      order.push(id);
+      return;
+    }
+    for (const k of kids[1].matchAll(/(\d+) 0 R/g)) walk(k[1]);
+  };
+  if (pagesRoot) walk(pagesRoot);
+  const pageNumber = new Map(order.map((id, i) => [id, i + 1]));
+
+  const pages = {};
+  for (const m of text.matchAll(/\/([A-Za-z0-9_#-]+)\s*\[\s*(\d+) 0 R\s*\/XYZ/g)) {
+    const n = pageNumber.get(m[2]);
+    if (n) pages[m[1].replace(/#([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))] = n;
+  }
+  for (const m of text.matchAll(/\((.*?)\)\s*\[\s*(\d+) 0 R\s*\/XYZ/g)) {
+    const n = pageNumber.get(m[2]);
+    if (n) pages[m[1]] = n;
+  }
+  return pages;
+}
+
 /**
  * Build a single PDF with two sections:
  *   SECTION 1 — API Verification (every fetch/XHR call per user)
@@ -594,42 +783,15 @@ export async function generatePdfReport() {
     return null;
   }
 
-  const html = buildReportHtml(caseEntries, apiEntries);
-
   mkdirSync('report', { recursive: true });
   const htmlPath = resolve('report/automation-report.html');
-  writeFileSync(htmlPath, html);
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
-    await page.goto(pathToFileURL(htmlPath).href, { waitUntil: 'load' });
-    await page.evaluate(async () => {
-      await Promise.all(
-        [...globalThis.document.images].map(
-          (img) =>
-            img.complete ||
-            new Promise((done) => {
-              img.addEventListener('load', done, { once: true });
-              img.addEventListener('error', done, { once: true });
-            })
-        )
-      );
-    });
-    const footerTemplate = `<div style="width:100%;font-size:9px;color:#6b7280;
-      padding:0 10mm;display:flex;justify-content:space-between;align-items:center;
-      font-family:Arial,Helvetica,sans-serif;">
-      <span><a href="https://punctuations.ai/" style="color:#6b7280;text-decoration:none;">https://punctuations.ai/</a></span>
-      <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
-    </div>`;
-
-    const pdf = await page.pdf({
-      format: 'A4',
-      printBackground: true,
-      displayHeaderFooter: true,
-      headerTemplate: '<div></div>',
-      footerTemplate,
-      margin: { top: '12mm', bottom: '16mm', left: '10mm', right: '10mm' },
-    });
+    // First pass finds which page each index entry lands on; the second prints those numbers.
+    const firstPass = await renderPdf(page, htmlPath, buildReportHtml(caseEntries, apiEntries));
+    const pages = namedDestinationPages(firstPass);
+    const pdf = await renderPdf(page, htmlPath, buildReportHtml(caseEntries, apiEntries, pages));
     // Read-only so an editor tab with auto-save cannot re-save the PDF as text (which blanks every page).
     if (existsSync(OUT_PDF)) chmodSync(OUT_PDF, 0o644);
     writeFileSync(OUT_PDF, pdf);
@@ -654,6 +816,6 @@ export async function generatePdfReport() {
 }
 
 // Allow running standalone: `node scripts/generate-pdf-report.mjs`
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   generatePdfReport();
 }

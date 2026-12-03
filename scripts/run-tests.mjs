@@ -2,14 +2,14 @@
 /**
  * Interactive test runner.
  *
- * Asks which environment and which browsers to run. Each question accepts ALL.
- * Every configured QA role is included.
+ * Asks which environment and which browsers to run (each accepts ALL), then
+ * the report version printed on the PDF cover. Every configured QA role is included.
  *
  * Usage:
  *   npm test                                              # prompts
  *   npm test -- --headed                                  # extra args go to Playwright
- *   TEST_ENV=staging TEST_BROWSERS=chrome,firefox npm test
- *   TEST_ENV=all TEST_BROWSERS=all npm test
+ *   TEST_ENV=staging TEST_BROWSERS=chrome,firefox REPORT_VERSION=1.2 npm test
+ *   TEST_ENV=all TEST_BROWSERS=all REPORT_VERSION=1.2 npm test
  */
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
@@ -112,6 +112,11 @@ async function main() {
     'Enter one or more numbers (e.g. 1,3) or type ALL.',
     'No valid browsers selected. Exiting.'
   );
+  let version = (process.env.REPORT_VERSION || '').trim();
+  if (!version) {
+    version = (await ask('\nReport version number (e.g. 1.0): ')).trim().replace(/^v/i, '') || '1.0';
+  }
+
   const projectArgs = environments.flatMap((env) =>
     users.flatMap((user) =>
       browsers.flatMap((browser) => ['--project', projectName(env.id, user.key, browser.id)])
@@ -124,14 +129,15 @@ async function main() {
 
   console.log(
     `\nEnvironment: ${environments.map((env) => env.label).join(', ')}` +
-      `\nBrowsers: ${browsers.map((browser) => browser.label).join(', ')}\n`
+      `\nBrowsers: ${browsers.map((browser) => browser.label).join(', ')}` +
+      `\nReport version: ${version}\n`
   );
 
   const command = ['npx', 'playwright', 'test', ...projectArgs, ...passThrough].join(' ');
   const child = spawn(command, {
     stdio: 'inherit',
     shell: true,
-    env: { ...process.env, TEST_ENV: testEnv },
+    env: { ...process.env, TEST_ENV: testEnv, REPORT_VERSION: version },
   });
 
   child.on('exit', (code) => process.exit(code ?? 0));
